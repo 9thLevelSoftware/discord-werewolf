@@ -462,6 +462,9 @@ describe('voice-table Storyteller', () => {
     drain(viewer.ws);
     const sheet = createBlankUserCharacterSheet({ id: 'observer-sheet', ownerDiscordId: playerId, name: 'Road Runner', syncCode: 'SECRET01' });
     sheet.baseAttributes.strength = 4;
+    sheet.baseAttributes.perception = 3;
+    sheet.abilities.alertness = 2;
+    sheet.otherTraits = [{ id: 'danger', name: 'Danger Sense', dots: 3, kind: 'merit', ruleId: 'merit-danger-sense' }];
     sheet.ruleActivationReceipts = ['private-transaction-receipt'];
     await sendCommand(room, player.ws, 0, { type: 'BIND_TABLE_SHEET', seatId: 'primary', sheet });
     const bound = find(drain(st.ws), 'STORYTELLER_SEATS_UPDATED');
@@ -475,6 +478,20 @@ describe('voice-table Storyteller', () => {
     expect(bound?.seats).toContainEqual({ participantKey: '456789012345678901', sheet: null });
     expect(JSON.stringify(bound)).not.toMatch(/syncCode|SECRET01|ruleActivationReceipts|private-transaction-receipt/);
     expect(find(drain(viewer.ws), 'STORYTELLER_SEATS_UPDATED')).toBeUndefined();
+    expect(bound?.seats.find((seat) => seat.participantKey === playerId)?.privateChecks)
+      .toMatchObject([{ sourceEntryId: 'danger', pool: 5, source: { book: 'W20', page: 483 } }]);
+    drain(player.ws);
+    const privateCheck = {
+      type: 'ST_ROLL_TABLE_POOL', count: 1, difficulty: 2, rollClientId: 'danger-check',
+      characterRoll: { participantKey: playerId, action: { sourceEntryId: 'danger', actionId: 'primary', difficulty: 7 } },
+    } as const;
+    await sendCommand(room, player.ws, 0, privateCheck);
+    expect(find(drain(player.ws), 'COMMAND_REJECTED')?.code).toBe('FORBIDDEN');
+    await sendCommand(room, st.ws, 0, privateCheck);
+    expect(find(drain(st.ws), 'STORYTELLER_ROLL_RECORDED')?.entry)
+      .toMatchObject({ isSecretRoll: true, roll: { effectivePool: 5, clampedDifficulty: 7 } });
+    expect(find(drain(viewer.ws), 'STORYTELLER_ROLL_RECORDED')).toBeUndefined();
+    expect(find(drain(player.ws), 'DICE_ROLLED_3D')).toBeUndefined();
     await sendCommand(room, st.ws, 0, { type: 'BIND_TABLE_SHEET', seatId: 'primary', sheet });
     expect(find(drain(st.ws), 'COMMAND_REJECTED')?.code).toBe('VALIDATION_ERROR');
     await sendCommand(room, player.ws, 0, { type: 'BIND_TABLE_SHEET', seatId: 'primary', sheet: null });
@@ -760,6 +777,37 @@ describe('sourced room modifier transactions', () => {
       amount: 1,
     });
     expect(lastRuleSheet(reconnected, 'recipient-sheet')?.activeRuleEffects).toHaveLength(0);
+  });
+
+  it('attunes a carried fetish against its saved rating and persists the result once', async () => {
+    vi.spyOn(crypto, 'getRandomValues').mockImplementation((array) => {
+      (array as Uint8Array).fill(9);
+      return array;
+    });
+    const env = canonicalEnv();
+    const state = new MockDurableObjectState();
+    const room = new GameRoomDO(state as unknown as DurableObjectState, env);
+    const ws = await connect(room, state, casterId);
+    const sheet = blank('attunement-sheet', casterId);
+    sheet.fetishes = [{ id: 'cloak', name: 'Feathered Cloak', level: 4, gnosisRating: 5,
+      power: '', carried: true, isAttuned: false, ruleId: 'fetish-feathered-cloak' }];
+    await saveCanonicalSheets(env, sheet);
+    await sendCommand(room, ws, 0, { type: 'BIND_TABLE_SHEET', seatId: 'primary', sheet });
+    ws.drainJson();
+    const activation: ClientCommand = { type: 'ACTIVATE_RULE', sourceEntryId: 'cloak', ruleId: 'fetish-feathered-cloak', targetIds: [] };
+    await sendCommand(room, ws, 0, activation);
+    expect(ws.drainJson<ServerEnvelope<ServerEvent>>().some(({ event }) => event.type === 'COMMAND_REJECTED')).toBe(true);
+    await sendCommand(room, ws, 0, { ...activation, actionId: 'attune', confirmedConditions: true }, 'attune-cloak');
+    const events = ws.drainJson<ServerEnvelope<ServerEvent>>();
+    expect(events).toContainEqual(expect.objectContaining({ event: expect.objectContaining({
+      type: 'RULE_ACTIVATION_RESOLVED', succeeded: true, roll: expect.objectContaining({ clampedDifficulty: 5 }),
+    }) }));
+    expect(await new UserSheetRepository(env).getById(sheet.id)).toMatchObject({
+      fetishes: [expect.objectContaining({ isAttuned: true })],
+      gnosis: { temporary: 5 },
+    });
+    await sendCommand(room, ws, 0, { ...activation, actionId: 'attune', confirmedConditions: true }, 'repeat-attunement');
+    expect(ws.drainJson<ServerEnvelope<ServerEvent>>().some(({ event }) => event.type === 'COMMAND_REJECTED')).toBe(true);
   });
 
   it('spends the activation cost after a failed roll and grants no bonus', async () => {

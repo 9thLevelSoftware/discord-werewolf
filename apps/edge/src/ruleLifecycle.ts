@@ -15,6 +15,8 @@ import {
   resolveW20DicePool,
   rollCsprngD10,
   W20_GIFT_CATALOG,
+  ATTRIBUTE_GROUPS,
+  type AttributeKey,
   W20_RITE_CATALOG,
   type ActiveRuleInstance,
   type ModifierRule,
@@ -104,13 +106,19 @@ export function activationCosts(
   const fetish = actor.fetishes.find((item) => item.id === source.id);
   const isTalen = Boolean(fetish && (fetish.level === 0 || rule.id.startsWith('talen-')));
   if (isTalen && spendGnosis) throw new Error('A talen requires a Gnosis roll to activate.');
-  if (fetish && !isTalen && fetish.isAttuned === false) {
+  const attuning = rule.id.endsWith(':attune');
+  if (isRuleSheet(actor) && attuning && (!fetish || isTalen || fetish.isAttuned !== false))
+    throw new Error('Only a carried, unattuned fetish can be attuned.');
+  if (spendGnosis && (attuning || !rule.activation?.alternativeCost))
+    throw new Error('This action requires its documented roll or cost.');
+  if (fetish && !isTalen && !attuning && fetish.isAttuned === false) {
     throw new Error('Attune to this fetish before activating it.');
   }
   const costs = {
     rage: 0,
     gnosis: 0,
     willpower: 0,
+    ...(rule.id === 'merit-mixed-morph:partial-transformation' && source.dots === 1 && { willpower: 1 }),
     ...(spendGnosis && rule.activation?.alternativeCost
       ? rule.activation.alternativeCost
       : rule.activation?.cost),
@@ -178,18 +186,25 @@ export function rollRuleActivation(
     : undefined;
   const isAncestors = rule.id === 'ancestors' || rule.id === 'background-ancestors';
   const spec = rule.activation?.rollSpec;
-  const attribute =
-    spec?.attribute ??
-    (fetish ? 'gnosis' : (sheetGift?.rollAttribute ?? gift?.rollAttribute ?? rite?.rollAttribute));
+  const declaredAttribute = context.ruleChoices?.roll_attribute;
+  const attribute = spec?.chooseAttribute
+    ? Object.values(ATTRIBUTE_GROUPS).flat().find((key) => key === declaredAttribute) as AttributeKey | undefined
+    : spec?.attribute ?? (spec?.ability ? undefined :
+        fetish ? 'gnosis' : (sheetGift?.rollAttribute ?? gift?.rollAttribute ?? rite?.rollAttribute));
+  if (spec?.chooseAttribute && !attribute) throw new Error('Select the Attribute for this roll.');
   const ability = spec
     ? spec.ability
     : (sheetGift?.rollAbility ?? gift?.rollAbility ?? rite?.rollAbility);
+  const optionsList = Object.values(spec?.difficultyOptions ?? {});
+  if (optionsList.length && (options.difficulty === undefined || !optionsList.includes(options.difficulty)))
+    throw new Error('Choose a documented circumstance for this roll.');
+  const selfTrait = spec?.selfDifficultyTrait && actor[spec.selfDifficultyTrait];
   const targetTrait =
     spec?.difficultyTrait && options.target
       ? readActorTrait(options.target, spec.difficultyTrait)
       : undefined;
   if (
-    spec?.difficultyNote &&
+    spec?.difficultyNote && !selfTrait &&
     spec.difficulty === undefined &&
     targetTrait === undefined &&
     options.difficulty === undefined
@@ -197,8 +212,9 @@ export function rollRuleActivation(
     throw new Error(`Choose the activation difficulty. ${spec.difficultyNote}`);
   const difficultyNote = spec?.difficultyNote ?? gift?.difficultyNote ?? rite?.difficultyNote;
   const printedDifficulty =
+    (spec?.itemDifficulty ? fetish?.gnosisRating : undefined) ??
     spec?.difficulty ??
-    fetish?.gnosisRating ??
+    (!spec?.difficultyNote ? fetish?.gnosisRating : undefined) ??
     sheetGift?.difficulty ??
     gift?.defaultDifficulty ??
     rite?.difficulty;
@@ -206,8 +222,9 @@ export function rollRuleActivation(
     targetTrait === undefined && (difficultyNote || printedDifficulty === undefined)
       ? options.difficulty
       : undefined;
-  const difficulty =
-    targetTrait ?? declaredDifficulty ?? printedDifficulty ?? (isAncestors ? 8 : 6);
+  const difficulty = (selfTrait ? (spec?.selfDifficultyPermanent === false ? selfTrait.temporary : selfTrait.permanent) : undefined)
+    ?? (optionsList.length ? options.difficulty : undefined)
+    ?? targetTrait ?? declaredDifficulty ?? printedDifficulty ?? (isAncestors ? 8 : 6);
   const staticPool =
     typeof spec?.pool === 'number'
       ? spec.pool
@@ -257,7 +274,7 @@ export function rollRuleActivation(
                   ? Math.min(pool, readActorTrait(actor, spec.poolCapTrait) ?? pool)
                   : pool,
               }
-            : { kind: 'trait_combo', attribute: attribute ?? null, ability: ability ?? null },
+            : { kind: 'trait_combo', attribute: attribute ?? null, ability: ability ?? null, flatModifier: spec?.flatBonus },
         difficulty,
         rageDiceCount: 0,
         applyWoundPenalty: !isAncestors && !fetish,
@@ -303,7 +320,7 @@ export function rollRuleActivation(
     ...activationContext,
     attribute: attribute ?? undefined,
     ability: ability ?? undefined,
-    pool: pool ?? attributeDots + (ability ? (actor.abilities[ability] ?? 0) : 0),
+    pool: pool ?? attributeDots + (ability ? (actor.abilities[ability] ?? 0) : 0) + (spec?.flatBonus ?? 0),
     difficulty,
     woundPenalty: isAncestors || fetish ? 0 : stats.woundPenalty,
   });

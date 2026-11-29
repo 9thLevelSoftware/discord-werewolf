@@ -1,6 +1,7 @@
-import React from 'react';
-import type { StorytellerSeatView, StorytellerSheetStats, TableParticipant } from '@w20-vtt/protocol';
+import React, { useState } from 'react';
+import type { ClientCommand, StorytellerCharacterCheck, StorytellerSeatView, StorytellerSheetStats, TableParticipant } from '@w20-vtt/protocol';
 import { cleanOtherTraitDisplayName, resolveOtherTraitKind, type DualTracker } from '@w20-vtt/core';
+import { Button } from '../ui';
 import { formatTraitName } from '../character-sheet/sheetShared';
 
 type StatRows = Array<[string, React.ReactNode]>;
@@ -103,8 +104,46 @@ const SheetStats: React.FC<{ stats: StorytellerSheetStats }> = ({ stats: { sheet
   );
 };
 
-export const StorytellerPlayers: React.FC<{ participants: TableParticipant[]; seats: StorytellerSeatView[] }> = ({ participants, seats }) => {
-  const statsByKey = new Map(seats.map((seat) => [seat.participantKey, seat.sheet]));
+function PrivateCharacterRoll({ check, participantKey, connected, sendCommand, onRoll }: {
+  check: StorytellerCharacterCheck;
+  participantKey: string;
+  connected: boolean;
+  sendCommand: (command: ClientCommand) => string;
+  onRoll: () => void;
+}) {
+  const [entered, setEntered] = useState('');
+  const difficulty = check.difficulty ?? Number(entered);
+  const ready = connected && check.pool > 0 && Number.isInteger(difficulty) && difficulty >= 2 && difficulty <= 10;
+  return <details className="rounded-lg border border-stone-800 px-3 pb-2">
+    <summary className="min-h-11 cursor-pointer py-3 text-sm font-bold text-amber-100">{check.label}</summary>
+    <form className="space-y-2 text-sm text-stone-300" onSubmit={(event) => {
+      event.preventDefault();
+      if (!ready) return;
+      sendCommand({ type: 'ST_ROLL_TABLE_POOL', rollClientId: crypto.randomUUID(), count: check.pool,
+        difficulty, characterRoll: { participantKey, action: {
+          sourceEntryId: check.sourceEntryId, actionId: check.actionId, difficulty,
+        } } });
+      onRoll();
+    }}>
+      <p>{check.formula} · {check.source.book} p. {check.source.page}</p>
+      {check.difficultyNote && <p>{check.difficultyNote}</p>}
+      {check.difficulty === undefined && <label className="flex items-center gap-2">Difficulty
+        <input className="w-16 rounded border border-stone-700 bg-obsidian-950 p-2"
+          type="number" value={entered} min={2} max={10} required onChange={(event) => setEntered(event.target.value)} />
+      </label>}
+      <Button type="submit" size="sm" disabled={!ready}>Roll {check.pool} {check.pool === 1 ? 'die' : 'dice'} privately</Button>
+    </form>
+  </details>;
+}
+
+export const StorytellerPlayers: React.FC<{
+  participants: TableParticipant[];
+  seats: StorytellerSeatView[];
+  connected: boolean;
+  sendCommand: (command: ClientCommand) => string;
+  onRoll: () => void;
+}> = ({ participants, seats, connected, sendCommand, onRoll }) => {
+  const seatsByKey = new Map(seats.map((seat) => [seat.participantKey, seat]));
   const present = participants.filter((participant) => participant.isConnected);
   if (!present.length) return <p className="text-sm text-stone-400">No seats are present at the table.</p>;
 
@@ -112,7 +151,8 @@ export const StorytellerPlayers: React.FC<{ participants: TableParticipant[]; se
     <ul aria-label="Present seats" className="space-y-3">
       {present.map((participant) => {
         const key = participant.participantKey ?? participant.discordUserId;
-        const stats = statsByKey.get(key);
+        const seat = seatsByKey.get(key);
+        const stats = seat?.sheet;
         const { trackers } = participant;
         const name = stats?.sheet.name || participant.characterName;
 
@@ -124,7 +164,11 @@ export const StorytellerPlayers: React.FC<{ participants: TableParticipant[]; se
                 {!stats && <span className="ml-2 font-normal text-stone-400">No sheet bound</span>}
               </summary>
               <div className="pb-3">
-                {stats ? <SheetStats stats={stats} /> : (
+                {stats ? <div className="space-y-2">
+                  {seat.privateChecks?.map((check) => <PrivateCharacterRoll key={check.sourceEntryId + ':' + check.actionId}
+                    participantKey={key} {...{ check, connected, sendCommand, onRoll }} />)}
+                  <SheetStats stats={stats} />
+                </div> : (
                   <Stats rows={[
                     ['Rage', trackers.rage], ['Gnosis', trackers.gnosis], ['Willpower', trackers.willpower],
                     ['Wound penalty', trackers.woundPenalty],

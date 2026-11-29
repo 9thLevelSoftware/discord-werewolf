@@ -114,6 +114,7 @@ export interface DiceTableHudProps {
   onAddSeatAndOpenRoster: () => void;
   onOpenRoster: () => void;
   onOpenSheet: () => void;
+  onOpenCharacterRolls: () => void;
   onSetActiveSheetForm: (form: GarouForm) => void;
   onSetRollSourceMode: (mode: RollSourceMode) => void;
   onSetPool: React.Dispatch<React.SetStateAction<number>>;

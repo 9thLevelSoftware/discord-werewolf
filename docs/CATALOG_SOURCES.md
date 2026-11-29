@@ -146,6 +146,20 @@ other circumstances are supplied by the table for the current action.
 
 Open **Rules & Equipment** to inspect the source and conditions of a trait, wear armor, or add a weapon from the W20 tables. The sheet shows each applied modifier alongside its effective value. Base dots remain editable. For a conditional roll, select the relevant circumstances and target in the dice workspace before rolling. Activated powers record their costs and duration at the table. Custom items can use a documented rule entered on the same tab.
 
+## Character Rolls
+
+The Discord Activity's Character Rolls panel follows the current seat. Its source registry adds alternate pools,
+variable difficulties, additional damage, resistance, and later checks to the existing Gift, Merit, and equipment
+catalogs. The audit reviewed 368 Gifts, 62 W20 Merits, 31 Fetishes, 9 Talens, 48 weapon presets and 12 armor presets
+against the printed core-book pages. Gifts with no distinct roll can still change a roll from another source.
+The 73 Wolfbane/legacy Merits remain source-needed until a primary W20 rule or a documented chronicle rule is available.
+
+The audit uses Chapter Four (pp. 152–201 and 221–229), combat and weapon tables (pp. 289–303), Kinfolk Merits
+(pp. 382–383), and the appendix (pp. 472–485). For example, Jam Technology uses the device table on p. 154,
+Fetish attunement precedes activation (p. 221), and Feathered Cloak calls for a later check during flight (p. 224).
+Resistance belonging to another character is listed with its roller and conditions. The Storyteller can roll the
+secret Danger Sense check from that character's entry in the Storyteller Players tab (p. 483).
+
 ## Database
 
 Campaign character modifiers use `202611260001_character_rule_state.sql`. It adds a JSONB column with an empty default for existing characters. The companion migration `20261126214545_monotonic_user_sheet_updates.sql` advances the version of a saved personal sheet on every database update. Apply both before deploying the Worker.

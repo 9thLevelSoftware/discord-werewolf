@@ -62,6 +62,12 @@ const activationSchema = z.object({
   rollSpec: z
     .object({
       actor: z.enum(['self', 'target']).optional(),
+      flatBonus: z.number().int().min(-30).max(30).optional(),
+      chooseAttribute: z.boolean().optional(),
+      selfDifficultyTrait: z.enum(['rage', 'gnosis', 'willpower']).optional(),
+      selfDifficultyPermanent: z.boolean().optional(),
+      difficultyOptions: z.record(z.string().max(120), z.number().int().min(2).max(10)).optional(),
+      itemDifficulty: z.boolean().optional(),
       attribute: rollTrait.optional(),
       ability: identifier.optional(),
       pool: z

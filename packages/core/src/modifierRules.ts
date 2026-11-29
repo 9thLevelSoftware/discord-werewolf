@@ -13,6 +13,7 @@ import type {
 } from './ruleTypes';
 import { ITEM_MODIFIER_RULES } from './catalog/itemModifierRules';
 import { GIFT_MODIFIER_RULES } from './catalog/giftModifierRules';
+import { SHEET_ROLL_RULES } from './catalog/sheetRollRules';
 import { computeWoundState } from './forms';
 import { W20_MERITS_FLAWS_CATALOG } from './catalog/meritsFlaws.data';
 
@@ -22,7 +23,7 @@ const supernaturalTraitIds = new Set(
   )
 );
 
-const allRules = { ...ITEM_MODIFIER_RULES, ...GIFT_MODIFIER_RULES };
+const allRules = { ...ITEM_MODIFIER_RULES, ...GIFT_MODIFIER_RULES, ...SHEET_ROLL_RULES };
 const normalizedName = (name: string) =>
   name
     .replace(/\s*\((merit|flaw)\)\s*$/i, '')
@@ -30,7 +31,7 @@ const normalizedName = (name: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
 const ruleCategory = (rule: ModifierRule): string => {
-  if (GIFT_MODIFIER_RULES[rule.id]) return 'gift';
+  if (GIFT_MODIFIER_RULES[rule.id] || /^[0-9a-f]{8}-/.test(rule.id)) return 'gift';
   const prefix = rule.id.split('-')[0];
   if (['merit', 'flaw', 'fetish', 'talen', 'rite', 'totem'].includes(prefix)) return prefix;
   if (prefix === 'equipment') return 'equipment';
@@ -47,7 +48,7 @@ for (const rule of Object.values(allRules)) {
 export function resolveModifierRule(id: string): ModifierRule | undefined {
   return allRules[id];
 }
-export function getSourceModifierRule(source: RuleSource): ModifierRule | undefined {
+function findSourceRule(source: RuleSource): ModifierRule | undefined {
   if (source.customRule) return source.customRule;
   if (source.ruleId) return resolveModifierRule(source.ruleId);
   const exact = resolveModifierRule(source.id);
@@ -64,6 +65,33 @@ export function getSourceModifierRule(source: RuleSource): ModifierRule | undefi
     );
   });
   return matching.length === 1 ? matching[0] : undefined;
+}
+export function getSourceModifierRule(source: RuleSource): ModifierRule | undefined {
+  const rule = findSourceRule(source);
+  if (source.kind !== 'fetish' || source.gnosisRating === undefined) return rule;
+  const isTalen = source.dots === 0 || rule?.id.startsWith('talen-');
+  const base = rule ?? {
+    id: source.id, name: source.name, source: { book: 'W20', page: isTalen ? 227 : 221 }, effects: [],
+    activation: { roll: true, rollSpec: { attribute: 'gnosis' as const, itemDifficulty: true },
+      duration: 'instant', consumable: isTalen, ...(!isTalen && { alternativeCost: { gnosis: 1 } }) },
+  };
+  const activation = base.activation;
+  const rollSpec = activation?.rollSpec;
+  const useRating = Boolean(activation?.roll && !source.customRule && base.id !== 'fetish-runestones' &&
+    (!rollSpec?.attribute || rollSpec.attribute === 'gnosis'));
+  return {
+    ...base,
+    ...(useRating && activation && { activation: { ...activation, rollSpec: {
+      attribute: 'gnosis', ...rollSpec, difficulty: undefined, itemDifficulty: true,
+    } } }),
+    ...(!isTalen && { actions: [...(base.actions ?? []), {
+      id: 'attune', name: 'Attune',
+      activation: { roll: true, duration: 'instant',
+        rollSpec: { attribute: 'gnosis', itemDifficulty: true, minimumSuccesses: 1 },
+        condition: 'If the fetish previously rejected you, confirm you have reached accord with its spirit.' },
+      effects: [],
+    }] }),
+  };
 }
 export function getSheetModifierSources(sheet: W20UserCharacterSheet): RuleSource[] {
   return [
