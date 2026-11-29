@@ -141,7 +141,19 @@ export type ShortcutPoolSource =
   | { kind: 'fetish_activate'; fetishId: string }
   | { kind: 'static'; pool: number };
 
+export interface SheetRollActionInput {
+  sourceEntryId: string;
+  actionId: string;
+  difficulty?: number;
+  range?: 'point_blank' | 'medium' | 'long';
+  fireMode?: 'single' | 'three_round_burst' | 'full_auto' | 'spray';
+  attackSuccesses?: number;
+  damageType?: 'bashing' | 'lethal' | 'aggravated' | 'silver';
+  armorApplies?: boolean;
+}
+
 export interface SheetShortcut {
+  characterRoll?: SheetRollActionInput;
   id: string;
   name: string;
   source: ShortcutPoolSource;
@@ -783,13 +795,17 @@ export function resolveSheetShortcut(
 
     case 'soak': {
       const includeArmor = source.includeArmor !== false;
-      const armorBonus = includeArmor ? stats.soakCapabilities.armorRating : 0;
-      rawPool = stats.effectiveAttributes.stamina + armorBonus;
+      const damageType = shortcut.characterRoll?.damageType;
+      const canSoak = damageType === 'silver' ? stats.soakCapabilities.canSoakSilver
+        : damageType === 'aggravated' ? stats.soakCapabilities.canSoakAggravated
+        : damageType === 'lethal' ? stats.soakCapabilities.canSoakLethal : true;
+      const armorBonus = includeArmor && shortcut.characterRoll?.armorApplies !== false
+        ? stats.soakCapabilities.armorRating : 0;
+      const stamina = canSoak ? stats.effectiveAttributes.stamina : 0;
+      rawPool = stamina + armorBonus;
       applyWoundPenalty = false;
-      formulaSummary =
-        includeArmor && armorBonus > 0
-          ? `Stamina (${stats.effectiveAttributes.stamina}) + Armor (${armorBonus})`
-          : `Stamina (${stats.effectiveAttributes.stamina})`;
+      formulaSummary = [canSoak && `Stamina (${stamina})`, armorBonus > 0 && `Armor (${armorBonus})`]
+        .filter(Boolean).join(' + ') || 'No eligible soak dice';
       break;
     }
 
@@ -841,7 +857,7 @@ export function resolveSheetShortcut(
         const custom = findCustomAbility(sheet, weapon.rollAbility);
         rawPool = attrDots + abilDots;
         rawDiff =
-          weapon.difficulty +
+          (shortcut.characterRoll ? shortcut.difficulty : weapon.difficulty) +
           (weapon.rollAttribute === 'perception' ? stats.perceptionDifficultyMod : 0);
         namedSpecialty = getSheetNamedSpecialty(
           sheet,
@@ -922,6 +938,9 @@ export function resolveSheetShortcut(
     rules.modifiers.some((mod) => mod.target === 'weapon:flat_damage')
   )
     rawPool = applyRuleValue(rules, 'weapon:flat_damage', rawPool);
+  if (rollContext.rollKind === 'damage' && shortcut.characterRoll?.attackSuccesses) {
+    rawPool += applyRuleValue(rules, 'damage:attack_success_bonus', shortcut.characterRoll.attackSuccesses - 1);
+  }
   const rolledAbility =
     source.kind === 'trait_combo'
       ? source.ability

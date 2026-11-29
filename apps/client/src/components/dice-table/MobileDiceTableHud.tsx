@@ -151,6 +151,7 @@ export const MobileDiceTableHud: React.FC<DiceTableHudProps> = ({
   onAddSeatAndOpenRoster,
   onOpenRoster,
   onOpenSheet,
+  onOpenCharacterRolls,
   onSetActiveSheetForm,
   onSetRollSourceMode,
   onSetPool,
@@ -580,6 +581,12 @@ export const MobileDiceTableHud: React.FC<DiceTableHudProps> = ({
                 {activeSheet ? 'Sheet' : 'Roster'}
               </span>
             </button>
+
+            {activeSheet && <button type="button" onClick={onOpenCharacterRolls} aria-label="Character Rolls"
+              className="flex min-h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-stone-700/80 bg-zinc-950/90 px-1 text-amber-100">
+              <Dices aria-hidden="true" className="h-4 w-4" />
+              <span className="text-xs font-bold leading-none">Rolls</span>
+            </button>}
 
             {/* 2. Vitals Pill */}
             <button

@@ -23,6 +23,29 @@ export interface RuleEffect {
   recipient?: 'self' | 'target' | 'pack' | 'shared';
   duration?: string;
 }
+export type RuleCost = { rage?: number; gnosis?: number; willpower?: number };
+
+export interface RuleRollSpec {
+  actor?: 'self' | 'target';
+  attribute?: AttributeKey | 'rage' | 'gnosis' | 'willpower';
+  ability?: string;
+  chooseAttribute?: boolean;
+  flatBonus?: number;
+  pool?: number | 'dots' | 'item_gnosis';
+  poolTrait?: string;
+  difficulty?: number;
+  difficultyTrait?: string;
+  difficultyOptions?: Record<string, number>;
+  difficultyNote?: string;
+  selfDifficultyTrait?: 'rage' | 'gnosis' | 'willpower';
+  selfDifficultyPermanent?: boolean;
+  itemDifficulty?: boolean;
+  poolCapTrait?: string;
+  opposed?: boolean;
+  outcome?: 'success' | 'failure';
+  minimumSuccesses?: number;
+}
+
 export interface ModifierRule {
   id: string;
   name: string;
@@ -32,20 +55,7 @@ export interface ModifierRule {
     cost?: { rage?: number; gnosis?: number; willpower?: number };
     roll?: boolean;
     correctsPreviousRoll?: boolean;
-    rollSpec?: {
-      actor?: 'self' | 'target';
-      attribute?: AttributeKey | 'rage' | 'gnosis' | 'willpower';
-      ability?: string;
-      pool?: number | 'dots' | 'item_gnosis';
-      poolTrait?: string;
-      difficulty?: number;
-      difficultyTrait?: string;
-      difficultyNote?: string;
-      poolCapTrait?: string;
-      opposed?: boolean;
-      outcome?: 'success' | 'failure';
-      minimumSuccesses?: number;
-    };
+    rollSpec?: RuleRollSpec;
     alternativeCost?: { rage?: number; gnosis?: number; willpower?: number };
     duration: string;
     preparation?: string;
@@ -179,6 +189,7 @@ export interface RuleSource extends RuleBinding {
   ownerId?: string;
   damageDice?: number;
   damageMode?: 'strength_plus' | 'flat';
+  gnosisRating?: number;
   rating?: number;
   dexterityDifficultyPenalty?: number;
   rollAbility?: string;

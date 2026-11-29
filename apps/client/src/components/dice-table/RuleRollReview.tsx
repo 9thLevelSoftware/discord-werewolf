@@ -33,6 +33,16 @@ export function ModifierBreakdown({ modifiers }: { modifiers: AppliedRuleModifie
     </ul>
   );
 }
+function circumstanceLabel(tag: string): string {
+  if (tag === 'action:formal_challenge') return 'This roll is part of a formal challenge';
+  const [category, ...values] = tag.split(':');
+  const value = values.join(':');
+  if (category === 'action' && value) return 'Action is ' + factLabel(value);
+  if (category === 'target' && value) return 'Target is ' + factLabel(value);
+  if (category === 'range' && value) return 'Range is ' + factLabel(value);
+  return factLabel(tag);
+}
+
 export function actionableFacts(reasons: string[]): string[] {
   return Array.from(
     new Set(
@@ -221,7 +231,7 @@ export function RuleRollReview({
                     setTags(e.target.checked ? [...tags, tag] : tags.filter((t) => t !== tag))
                   }
                 />{' '}
-                {factLabel(tag)}
+                {circumstanceLabel(tag)}
               </label>
             ))}
           </fieldset>

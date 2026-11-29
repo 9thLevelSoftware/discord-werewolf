@@ -31,6 +31,7 @@ import {
   computeUserSheetStats,
   computeWoundState,
   resolveSheetShortcut,
+  buildSheetRollShortcut,
   resolveCharacterRuleRoll,
   evaluateModifierRules,
   getSheetModifierSources,
@@ -559,8 +560,9 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
         } else {
           this.rollStorytellerTable(ws, attachment, envelope.command, envelope.reqId);
         }
-      } catch {
-        this.sendRejection(ws, envelope.reqId, 'VALIDATION_ERROR', 'Could not save the Storyteller action. Please retry.');
+      } catch (error) {
+        this.sendRejection(ws, envelope.reqId, 'VALIDATION_ERROR',
+          error instanceof Error ? error.message : 'Could not save the Storyteller action. Please retry.');
       }
       return;
     }
@@ -1123,12 +1125,22 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
       return;
     }
     const isInitiative = command.type === 'ST_ROLL_TABLE_INITIATIVE';
-    const label = isInitiative ? command.label.trim() : 'Storyteller Dice Pool';
+    const linked = !isInitiative && command.characterRoll;
+    const permittedSeat = linked && this.storytellerSeats().some((seat) => seat.participantKey === linked.participantKey);
+    const sheetId = permittedSeat && linked && this.getRuleState().seatBindings[linked.participantKey];
+    const sheet = sheetId ? this.findRuleTarget(sheetId) : undefined;
+    const shortcut = linked && sheet && isRuleSheet(sheet) && buildSheetRollShortcut(sheet, linked.action, 'storyteller');
+    const resolved = shortcut && sheet && isRuleSheet(sheet) && resolveSheetShortcut(sheet, shortcut);
+    if (linked && (!resolved || resolved.effectivePool < 1))
+      throw new Error('This private character roll is unavailable.');
+    const label = isInitiative ? command.label.trim() : (resolved && resolved.label) || 'Storyteller Dice Pool';
     const roll = isInitiative
       ? resolveW20InitiativeRoll({ label, initiativeModifier: command.modifier }, rollCsprngD10)
       : resolveW20DicePool({
-          label, basePool: command.count, woundPenalty: 0, applyWoundPenalty: false,
-          baseDifficulty: command.difficulty, hasApplicableSpecialty: false, spendWillpower: false,
+          label, basePool: resolved ? resolved.effectivePool : command.count,
+          woundPenalty: 0, applyWoundPenalty: false,
+          baseDifficulty: resolved ? resolved.difficulty : command.difficulty,
+          hasApplicableSpecialty: resolved ? resolved.hasSpecialty : false, spendWillpower: false,
           specialtyMode: this.roomState.specialtyMode,
         }, rollCsprngD10);
     const entry: RollHistoryEntry = {
@@ -1708,6 +1720,8 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
     }
     const actor = this.resolveRuleActor(attachment, command.seatId, command.characterId);
     const { source, rule: baseRule } = findActorRule(actor, command.sourceEntryId, command.ruleId);
+    if (baseRule.id === 'merit-danger-sense') throw new Error('Danger Sense is rolled privately by the Storyteller.');
+    const attuning = command.actionId === 'attune' && source.kind === 'fetish';
     if (isRuleSheet(actor) && baseRule.id === FAIR_FORTUNE_RULE_ID) throw new Error('Choose Fair Fortune on a failed or botched result.');
     const action = command.actionId ? baseRule.actions?.find((entry) => entry.id === command.actionId) : undefined;
     if (command.actionId && !action) throw new Error('This source does not provide that action.');
@@ -1724,7 +1738,7 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
       if (!referencedRoll || referencedRoll.sheetId !== actor.id || referencedRoll.discordUserId !== attachment.discordUserId || !canCorrectRuleRoll(rules, referencedRoll)) throw new Error('Select this character’s original failed or insufficient roll.');
     } else if (command.referenceRollId) throw new Error('This rule does not modify a previous result.');
     if (Object.values(rules.pendingActivations ?? {}).some((pending) => pending.actorId === actor.id &&
-      pending.source.id === source.id && (pending.rule.activation?.consumable || pending.parentEffectIds?.length)
+      pending.source.id === source.id && (pending.rule.activation?.consumable || pending.attuning || pending.parentEffectIds?.length)
     )) throw new Error('Resolve the pending use of this source first.');
     if (!action && !(isRuleSheet(actor) ? getSheetModifierSources(actor) : getCharacterModifierSources(actor)).some((entry) => entry.id === source.id)) throw new Error('This consumed source can only resolve its remaining documented action.');
     const choices = { ...source.ruleChoices, ...command.ruleChoices };
@@ -1821,7 +1835,7 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
       ...(isRuleSheet(roller) ? { sheetId: roller.id } : {}),
     } : undefined;
     const continuation = {
-      operationId, casterDiscordId: attachment.discordUserId, actorId: actor.id, source, rule,
+      operationId, casterDiscordId: attachment.discordUserId, actorId: actor.id, source, rule, attuning,
       targetIds: targets.map((target) => target.id),
       parentEffectIds: action?.requiresActive || action?.endsParent ? parentEffects.map((effect) => effect.instance.id) : undefined,
       endsParent: action?.endsParent,
@@ -1845,7 +1859,7 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
         const currentRoller = rules.sheets[roller.id]!.sheet;
         if (getRerollOptions(this.roomState, currentRoller, original).length) {
           rules.rollRequests[history.id] = original;
-          const sourceReservation = rule.activation?.consumable
+          const sourceReservation = rule.activation?.consumable || attuning
             ? { sourceId: source.id, token: operationId }
             : undefined;
           if (sourceReservation && this.sharedRuleStage) {
@@ -2031,10 +2045,18 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
       resourceDeltas.set(target.id, { rage: current.rage + changes.rage, gnosis: current.gnosis + changes.gnosis, willpower: current.willpower + changes.willpower });
     }
     rules.effects = rules.effects.filter((effect) => effect.instance.duration !== 'instant' || (effect.instance.preparationRounds ?? 0) > 0 || (effect.instance.preparationSeconds ?? 0) > 0);
+    const attunedSourceId = pending.attuning && succeeded ? source.id : undefined;
+    if (attunedSourceId) {
+      const current = this.findRuleTarget(actor.id);
+      if (current && isRuleSheet(current)) this.storeRuleActor({
+        ...current, fetishes: current.fetishes.map((item) => item.id === attunedSourceId ? { ...item, isAttuned: true } : item),
+      });
+    }
     const affected = new Set([actor.id, ...granted.map((effect) => effect.targetId), ...replaced.map((effect) => effect.targetId)]);
     for (const targetId of affected) {
       this.queueRuleSheetMutation(targetId, `${operationId}:${targetId}`, resourceDeltas.get(targetId), targetId === actor.id ? consumed : [], [...replaced.map((effect) => effect.instance.id), ...granted.filter((effect) => effect.instance.duration === 'instant').map((effect) => effect.instance.id)], { ...transactions.get(targetId), grantWithdrawals: replacementWithdrawals.get(targetId),
-        sourceReservation: targetId === actor.id ? pending.sourceReservation : undefined });
+        sourceReservation: targetId === actor.id ? pending.sourceReservation : undefined,
+        attunedSourceId: targetId === actor.id ? attunedSourceId : undefined });
     }
     if (charge) this.reserveActivationFrequency(actor.id, charge.frequencyKeys);
     const receipt: Extract<ServerEvent, { type: 'RULE_ACTIVATION_RESOLVED' }> = {
@@ -2180,7 +2202,7 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
     this.queueRuleSheetMutation(actorId, `${operationId}:consume`, undefined, [], removed);
   }
 
-  private queueRuleSheetMutation(sheetId: string, operationId: string, resourceDelta: { rage: number; gnosis: number; willpower: number; grantWithdrawals?: RuleSheetMutation['grantWithdrawals'] } = { rage: 0, gnosis: 0, willpower: 0 }, consumedSourceIds: string[] = [], removedEffectIds: string[] = [], details: Partial<Pick<RuleSheetMutation, 'renownDelta' | 'experienceDelta' | 'mysticalExperienceDelta' | 'permanentResourceDelta' | 'healthChanges' | 'rank' | 'activeForm' | 'grantWithdrawals' | 'sourceReservation'>> = {}): void {
+  private queueRuleSheetMutation(sheetId: string, operationId: string, resourceDelta: { rage: number; gnosis: number; willpower: number; grantWithdrawals?: RuleSheetMutation['grantWithdrawals'] } = { rage: 0, gnosis: 0, willpower: 0 }, consumedSourceIds: string[] = [], removedEffectIds: string[] = [], details: Partial<Pick<RuleSheetMutation, 'renownDelta' | 'experienceDelta' | 'mysticalExperienceDelta' | 'permanentResourceDelta' | 'healthChanges' | 'rank' | 'activeForm' | 'grantWithdrawals' | 'sourceReservation' | 'attunedSourceId'>> = {}): void {
     const rules = this.getRuleState();
     const record = rules.sheets[sheetId];
     if (!record) {
@@ -2476,6 +2498,12 @@ export class GameRoomDO extends DurableObject<WorkerEnv> {
   }
 
   private resolveTableRuleRoll(sheet: W20UserCharacterSheet, shortcut: import('@w20-vtt/core').SheetShortcut, context: RuleContext = {}, attachment?: InternalSocketAttachment) {
+    if (shortcut.characterRoll) {
+      const canonical = buildSheetRollShortcut(sheet, shortcut.characterRoll);
+      if (!canonical) throw new Error('The selected character roll is unavailable or needs more information.');
+      shortcut = canonical;
+      context = { targetIds: context.targetIds, specialtyOverride: context.specialtyOverride };
+    }
     for (const instance of sheet.activeRuleEffects ?? []) {
       const allocation = instance.rule?.activation?.allocation;
       if (!allocation?.consumeOnRoll) continue;

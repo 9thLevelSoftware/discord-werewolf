@@ -163,7 +163,8 @@ export const StorytellerPanel: React.FC<StorytellerPanelProps> = ({
               hasPrivateInitiative={table.initiative.length > 0} onClear={onClearInitiative} />
           </>
         )}
-        {tabIndex === 2 && <StorytellerPlayers participants={participants} seats={table.seats} />}
+        {tabIndex === 2 && <StorytellerPlayers participants={participants} seats={table.seats}
+          connected={connected} sendCommand={sendCommand} onRoll={() => setTabIndex(0)} />}
       </div>
     </Modal>
   );

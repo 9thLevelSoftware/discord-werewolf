@@ -28,6 +28,7 @@ import {
 import { CharacterRosterModal } from './character-sheet/CharacterRosterModal';
 import { W20InteractiveSheetModal } from './character-sheet/W20InteractiveSheetModal';
 import { DesktopDiceTableHud } from './dice-table/DesktopDiceTableHud';
+import { CharacterRollPanel } from './dice-table/CharacterRollPanel';
 import { MobileDiceTableHud } from './dice-table/MobileDiceTableHud';
 import {
   type DiceTableHudProps,
@@ -51,11 +52,9 @@ import {
 import { PackPresenceDrawer } from './dice-table/PackPresenceDrawer';
 import { Button, cx, Modal, toast, useToasts } from './ui';
 import { useUiPref } from '../store/useUiPrefsStore';
-import { openSheetRule, useRuleTargetOptions } from './character-sheet/sheetShared';
+import { openSheetRule } from './character-sheet/sheetShared';
 import {
   RuleRollReview,
-  actionableFacts,
-  getRollReserves,
   canResolveWithoutDice,
   type RollPreview,
 } from './dice-table/RuleRollReview';
@@ -224,7 +223,7 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
     [activeSeat.sheetId, sheetsById]
   );
 
-  const hasRuleTargets = useRuleTargetOptions().some((p) => p.id !== activeSheet?.id);
+  const [characterRollSeat, setCharacterRollSeat] = useState<string>();
   const activeTrackers: LightGarouTrackers = useMemo(
     () => (activeSheet ? sheetToLightTrackers(activeSheet) : activeSeat.unboundTrackers),
     [activeSheet, activeSeat.unboundTrackers]
@@ -389,6 +388,7 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
 
   useEffect(() => {
     const nextSheetId = activeSheet?.id ?? null;
+    setCharacterRollSeat((open) => open === activeSeat.seatId + ':' + nextSheetId ? open : undefined);
     const prev = prevSeatOrSheetRef.current;
     if (prev.seatId !== activeSeat.seatId || prev.sheetId !== nextSheetId) {
       prevSeatOrSheetRef.current = { seatId: activeSeat.seatId, sheetId: nextSheetId };
@@ -702,31 +702,20 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
           : {});
       const local =
         shortcut && activeSheet ? resolveSheetShortcut(activeSheet, shortcut, context) : undefined;
-      if (shortcut && activeSheet && local && !overrides?.preview) {
-        const facts = actionableFacts(local.pending.flatMap((item) => item.reasons));
-        if (
-          (overrides && shortcut.forceSpecialty === undefined && local.hasEligibleNamedSpecialty) ||
-          facts.length ||
-          getRollReserves(activeSheet).length ||
-          (hasRuleTargets &&
-            (reviewTarget ||
-              ['attack', 'damage', 'defense'].includes(local.context.rollKind ?? '') ||
-              activeSheet.activeRuleEffects?.some((effect) => effect.boundTargetIds?.length)))
-        ) {
-          setReview({
+      if (shortcut && activeSheet && reviewTarget && !overrides?.preview && !shortcut.characterRoll) {
+        setReview({
+          shortcut,
+          context,
+          sheetId: activeSheet.id,
+          seatId: activeSeat.seatId,
+          options: {
+            ...overrides,
             shortcut,
-            context,
-            sheetId: activeSheet.id,
-            seatId: activeSeat.seatId,
-            options: {
-              ...overrides,
-              shortcut,
-              hasSpecialty: overrides?.hasSpecialty ?? activeHasSpecialty,
-              applyWoundPenalty: overrides?.applyWoundPenalty ?? activeApplyWounds,
-            },
-          });
-          return;
-        }
+            hasSpecialty: overrides?.hasSpecialty ?? activeHasSpecialty,
+            applyWoundPenalty: overrides?.applyWoundPenalty ?? activeApplyWounds,
+          },
+        });
+        return;
       }
       const preview = overrides?.preview;
       const rawTargetPool = preview?.pool ?? local?.rawPool ?? overrides?.pool ?? activeBasePool;
@@ -809,7 +798,7 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
     [
       connectionStatus,
       activeBasePool,
-      isSheetTraitsMode, traitSelection, specialtyOverride, woundOverride,hasRuleTargets,reviewTarget,spendPackWillpower,activePack,
+      isSheetTraitsMode, traitSelection, specialtyOverride, woundOverride,reviewTarget,spendPackWillpower,activePack,
       difficulty,
       activeHasSpecialty,
       specialtyMode,
@@ -1441,6 +1430,7 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
     onAddSeatAndOpenRoster: handleAddSeatAndOpenRoster,
     onOpenRoster: () => setRosterModalOpen(true),
     onOpenSheet: () => setSheetModalOpen(true),
+    onOpenCharacterRolls: () => setCharacterRollSeat(activeSeat.seatId + ':' + activeSheet?.id),
     onSetActiveSheetForm: setActiveSheetForm,
     onSetRollSourceMode: handleSetRollSourceMode,
     onSetPool: handleSetManualPool,
@@ -1458,16 +1448,14 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
     },
     ruleRollOptions: activeSheet && (
       <div className="flex flex-wrap gap-2 text-xs text-stone-300">
-        {hasRuleTargets && (
-          <label>
-            <input
-              type="checkbox"
-              checked={reviewTarget}
-              onChange={(e) => setReviewTarget(e.target.checked)}
-            />{' '}
-            Choose target for next sheet roll
-          </label>
-        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={reviewTarget}
+            onChange={(e) => setReviewTarget(e.target.checked)}
+          />{' '}
+          Review target and modifiers for next roll
+        </label>
         {!!activePack?.current && (
           <label>
             <input
@@ -1599,11 +1587,23 @@ export const DiceTableWorkspace: React.FC<DiceTableWorkspaceProps> = ({ session 
       {/* Single-Instance Roster & Interactive W20 Sheet Modals mounted outside isMobile branch */}
       {review && activeSheet?.id === review.sheetId && activeSeat.seatId === review.seatId && <RuleRollReview
         sheet={activeSheet} seatId={review.seatId} shortcut={review.shortcut} initial={review.context}
-        onCancel={()=>setReview(null)} onConfirm={(ruleContext,preview)=>{
+        onCancel={() => { setReview(null); setReviewTarget(false); }} onConfirm={(ruleContext,preview)=>{
           setReview(null);
           executeRoll({...review.options,ruleContext,preview});
         }}/>}
       <CharacterRosterModal session={session} />
+      {activeSheet && characterRollSeat === activeSeat.seatId + ':' + activeSheet.id && (
+        <CharacterRollPanel key={characterRollSeat} sheet={activeSheet} seatId={activeSeat.seatId}
+          mobile={isMobile} connected={connectionStatus === 'authenticated'} secret={isSecretRoll}
+          onClose={() => setCharacterRollSeat(undefined)}
+          onRoll={(shortcut, ruleContext) => {
+            setCharacterRollSeat(undefined);
+            const resolved = resolveSheetShortcut(activeSheet, shortcut, ruleContext);
+            executeRoll({ shortcut, ruleContext, label: shortcut.name,
+              hasSpecialty: resolved.hasSpecialty, applyWoundPenalty: resolved.applyWoundPenalty,
+              spendWillpower: false, isSecretRoll: shortcut.isSecretRoll });
+          }} />
+      )}
       <W20InteractiveSheetModal onRollFromSheet={handleRollFromSheet} />
       {pendingChoice && (
         <Modal

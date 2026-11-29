@@ -208,7 +208,19 @@ export interface StorytellerSheetStats {
   >;
 }
 
+export interface StorytellerCharacterCheck {
+  sourceEntryId: string;
+  actionId: string;
+  label: string;
+  pool: number;
+  formula: string;
+  difficulty?: number;
+  difficultyNote?: string;
+  source: { book: string; page?: number };
+}
+
 export interface StorytellerSeatView {
+  privateChecks?: StorytellerCharacterCheck[];
   participantKey: string;
   sheet: StorytellerSheetStats | null;
 }
@@ -378,6 +390,7 @@ export type ClientCommand =
     }
   | {
       type: 'ST_ROLL_TABLE_POOL';
+      characterRoll?: { participantKey: string; action: NonNullable<SheetShortcut['characterRoll']> };
       count: number;
       difficulty: number;
       rollClientId: string;

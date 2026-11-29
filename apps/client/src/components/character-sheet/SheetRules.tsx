@@ -5,12 +5,15 @@ import {
   GIFT_MODIFIER_COVERAGE,
   findGiftInCatalog,
   getSheetNamedSpecialty,
+  resolveSheetShortcut,
+  type ShortcutPoolSource,
   W20_GIFT_CATALOG,
   W20_RITE_CATALOG,
   ABILITY_GROUPS,
   ATTRIBUTE_GROUPS,
   type ModifierRule,
   getSheetModifierSources,
+  getSourceModifierRule,
   listOwnedGiftChoices,
   listUnlinkedGiftSources,
   resolveModifierRule,
@@ -341,18 +344,25 @@ function ChoiceInput({
     </label>
   );
 }
-function RuleEntry({
+export function RuleEntry({
   entry,
   sheet,
   seatId,
   onUpdate,
+  focusedAction,
+  defaultSecret = false,
+  onActivated,
 }: {
   entry: RuleSource;
   sheet: W20UserCharacterSheet;
   seatId: string;
   onUpdate: UpdateSheet;
+  focusedAction?: string;
+  defaultSecret?: boolean;
+  onActivated?: () => void;
 }) {
-  const primaryRule = entry.customRule ?? resolveModifierRule(entry.ruleId ?? '');
+  const focused = focusedAction !== undefined;
+  const primaryRule = getSourceModifierRule(entry);
   const [pendingRequest, setPendingRequest] = useState('');
   const lastActivation = useVttRoomStore((state) => state.lastRuleActivation);
   const lastRuleStateReply = useVttRoomStore((state) => state.lastRuleStateReply);
@@ -365,11 +375,14 @@ function RuleEntry({
         lastError?.reqId === pendingRequest ||
         connectionStatus !== 'authenticated')
     )
-      setPendingRequest('');
-  }, [pendingRequest, lastActivation, lastRuleStateReply, lastError, connectionStatus]);
+      {
+        setPendingRequest('');
+        if (lastActivation?.reqId === pendingRequest || lastRuleStateReply === pendingRequest) onActivated?.();
+      }
+  }, [pendingRequest, lastActivation, lastRuleStateReply, lastError, connectionStatus, onActivated]);
   const followUpOnly = entry.kind === 'active-effect';
   const [actionId, setActionId] = useState(
-    followUpOnly ? (primaryRule?.actions?.[0]?.id ?? '') : ''
+    focusedAction ?? (followUpOnly ? (primaryRule?.actions?.[0]?.id ?? '') : '')
   );
   const action = primaryRule?.actions?.find((candidate) => candidate.id === actionId);
   const rule =
@@ -414,7 +427,7 @@ function RuleEntry({
   const [extraCosts, setExtraCosts] = useState<
     Partial<Record<'rage' | 'gnosis' | 'willpower', number>>
   >({});
-  const [secret, setSecret] = useState(false);
+  const [secret, setSecret] = useState(defaultSecret);
   const [payGnosis, setPayGnosis] = useState(false);
   const [amount, setAmount] = useState(1);
   const [link, setLink] = useState('');
@@ -438,6 +451,7 @@ function RuleEntry({
   const sheetGift = sheet.gifts.find((gift) => gift.id === entry.id);
   const rite = entry.kind === 'rite' ? W20_RITE_CATALOG.find((item) => item.id === rule?.id) : undefined;
   const spec = active?.rollSpec;
+  const canChooseTarget = targetable || Boolean(spec?.difficultyTrait);
   const rollingSheet = spec?.actor === 'target'
     ? roomRules?.sheets.find((item) => item.id === targets[0])
     : sheet;
@@ -512,18 +526,42 @@ function RuleEntry({
     ...sheet.customAbilities.map((a) => a.id),
   ];
   const options = choices.includes('ability') ? abilities : choices;
-  const variableDifficulty =
-    active?.rollSpec?.difficultyNote || (active?.rollSpec?.difficultyTrait && !targets.length);
+  const difficultyOptions = Object.entries(spec?.difficultyOptions ?? {});
+  const variableDifficulty = difficultyOptions.length > 0 ||
+    spec?.difficultyNote || (spec?.difficultyTrait && !targets.length);
   const needsDifficulty =
-    Boolean(variableDifficulty) &&
+    Boolean(variableDifficulty) && !spec?.selfDifficultyTrait &&
     active?.rollSpec?.difficulty === undefined &&
     !(active?.rollSpec?.difficultyTrait && targets.length);
+  const previewAttribute = spec?.chooseAttribute
+    ? Object.values(ATTRIBUTE_GROUPS).flat().find((key) => key === localChoices.roll_attribute)
+    : spec?.attribute;
+  const previewPool: ShortcutPoolSource | undefined = typeof spec?.pool === 'number'
+    ? { kind: 'static', pool: spec.pool }
+    : spec?.pool === 'dots' || spec?.pool === 'item_gnosis'
+      ? { kind: 'static', pool: spec.pool === 'dots' ? entry.dots ?? 0 : fetish?.gnosisRating ?? 0 }
+      : previewAttribute || spec?.ability && !spec.chooseAttribute
+        ? { kind: 'trait_combo', attribute: previewAttribute, ability: spec?.ability, flatModifier: spec?.flatBonus }
+        : undefined;
+  const previewDifficulty = spec?.selfDifficultyTrait
+    ? sheet[spec.selfDifficultyTrait][spec.selfDifficultyPermanent === false ? 'temporary' : 'permanent']
+    : spec?.itemDifficulty ? fetish?.gnosisRating
+    : activationDifficulty ? Number(activationDifficulty)
+    : variableDifficulty ? undefined : spec?.difficulty ?? 6;
+  const preview = focused && active?.roll && !payGnosis && previewPool && !spec?.poolTrait &&
+    !spec?.poolCapTrait && spec?.actor !== 'target' && !targets.length
+    ? resolveSheetShortcut(sheet, {
+        id: 'activation-preview', name: entry.name, source: previewPool, difficulty: previewDifficulty ?? 6,
+        applyWoundPenalty: !fetish, isSecretRoll: secret, rageDiceCount: 0,
+      }, { rollKind: 'activation', selectedItemId: entry.id,
+        tags: activationTags, ruleChoices })
+    : undefined;
   const freeChoice =
     !rule?.choiceFields?.length &&
     choices.some((choice) => choice === 'camp' || choice.includes(' ') || choice === 'ability');
   return (
     <div className="space-y-3">
-      {!!primaryRule?.actions?.length && (
+      {!focused && !!primaryRule?.actions?.length && (
         <label className="block">
           Rule action{' '}
           <select
@@ -556,7 +594,7 @@ function RuleEntry({
           </span>
         </p>
       )}
-      {rule && (
+      {!focused && rule && (
         <div>
           <p className="flex flex-wrap items-baseline gap-x-2 text-sm font-semibold text-parchment">
             {rule.name !== entry.name && rule.name}
@@ -639,7 +677,7 @@ function RuleEntry({
             onChange={(value) => setChoice(f.key, value)}
           />
         ))}
-      {(carriedItem || entry.id === 'armor') && (
+      {!focused && (carriedItem || entry.id === 'armor') && (
         <div className="flex flex-wrap gap-x-5 gap-y-1.5">
           {carriedItem && (
             <label>
@@ -718,7 +756,7 @@ function RuleEntry({
       )}
       {active && rule && !isFairFortune && (
         <div className={ruleInset + ' space-y-2.5 [&>p]:text-xs [&>p]:text-stone-400'}>
-          <div className="flex flex-wrap items-center gap-1.5">
+          {!focused && <div className="flex flex-wrap items-center gap-1.5">
             <span className={rulePanelTitle + ' mr-1'}>Activation</span>
             {Object.entries(active.cost ?? {})
               .filter(([, v]) => v)
@@ -729,7 +767,7 @@ function RuleEntry({
               ))}
             {active.roll && <span className={ACTIVATION_CHIP}>Activation roll</span>}
             <span className={ACTIVATION_CHIP}>{factLabel(active.duration)}</span>
-          </div>
+          </div>}
           {(active.preparation || active.condition) && (
             <label className="block">
               <input
@@ -763,7 +801,16 @@ function RuleEntry({
               onChange={(event) => setDeclaredSpecialty(event.target.checked ? declarationKey : '')} />
             {' '}Apply specialty · {namedSpecialty}
           </label>}
-          {variableDifficulty && (
+          {difficultyOptions.length > 0 ? (
+            <label className="block">
+              {catalogGift?.slug === 'jam-technology' ? 'Device type ' : 'Circumstance '}
+              <select className={ruleField} value={activationDifficulty}
+                onChange={(event) => setActivationDifficulty(event.target.value)}>
+                <option value="">Choose a circumstance</option>
+                {difficultyOptions.map(([name, difficulty]) => <option key={name} value={difficulty}>{name} · Difficulty {difficulty}</option>)}
+              </select>
+            </label>
+          ) : variableDifficulty && !spec?.selfDifficultyTrait && (
             <label className="block">
               {active.rollSpec?.difficultyNote ?? 'Target difficulty'}{' '}
               <input
@@ -806,7 +853,7 @@ function RuleEntry({
               />
             </label>
           )}
-          {targetable && (
+          {canChooseTarget && (
             <fieldset className="flex flex-wrap gap-x-5 gap-y-1.5">
               <legend>{active.requiresTarget ? 'Affected opponent' : 'Recipients'}</legend>
               {targetsAtTable.length === 0 && (
@@ -914,7 +961,9 @@ function RuleEntry({
                 : active.variableCost.resource}
             </p>
           )}
-          {active.rollSpec && (
+          {preview && <p>{preview.formulaSummary} · {preview.effectivePool} {preview.effectivePool === 1 ? 'die' : 'dice'}
+            {previewDifficulty !== undefined && ' · Difficulty ' + preview.difficulty}</p>}
+          {!focused && active.rollSpec && (
             <p>
               {[
                 active.rollSpec.poolTrait ?? active.rollSpec.pool ?? active.rollSpec.attribute,
@@ -967,7 +1016,7 @@ function RuleEntry({
             disabled={
               !connected ||
               !!pendingRequest ||
-              (fetish && fetish.level > 0 && !rule.id.startsWith('talen-') && fetish.isAttuned === false) ||
+              (action?.id !== 'attune' && fetish && fetish.level > 0 && !rule.id.startsWith('talen-') && fetish.isAttuned === false) ||
               missingChoice ||
               (active?.correctsPreviousRoll &&
                 !fateRolls.some((roll) => roll.id === referenceRollId)) ||
@@ -989,7 +1038,7 @@ function RuleEntry({
                   ruleId: rule.id,
                   actionId: action?.id,
                   referenceRollId: active?.correctsPreviousRoll ? referenceRollId : undefined,
-                  targetIds: targetable ? targets : [],
+                  targetIds: canChooseTarget ? targets : [],
                   ruleChoices,
                   targetChoices: Object.fromEntries(
                     targets.map((id) => [id, targetChoices[id] ?? {}])
@@ -1007,11 +1056,11 @@ function RuleEntry({
               )
             }
           >
-            {pendingRequest ? 'Activating…' : 'Activate ' + rule.name}
+            {pendingRequest ? 'Resolving…' : focused && active.roll ? 'Roll ' + rule.name : 'Activate ' + rule.name}
           </Button>
         </div>
       )}
-      {!rule && (
+      {!focused && !rule && (
         <details className={ruleInset}>
           <summary>Link a documented rule</summary>
           <div className="flex gap-2">
@@ -1037,7 +1086,7 @@ function RuleEntry({
       {entry.grantInstanceId && (
         <p className="text-sm text-stone-400">Shared through the Unbroken Cord for this scene.</p>
       )}
-      {!followUpOnly && !entry.grantInstanceId && (
+      {!focused && !followUpOnly && !entry.grantInstanceId && (
         <RuleEditor
           key={entry.id + ':' + (entry.customRule?.id ?? '')}
           existing={entry.customRule}
@@ -1045,7 +1094,7 @@ function RuleEntry({
           onSave={(customRule) => patch({ customRule })}
         />
       )}
-      {gear && (
+      {!focused && gear && (
         <ConfirmButton
           prompt={'Remove ' + entry.name + '?'}
           confirmLabel="Remove"

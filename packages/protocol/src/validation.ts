@@ -354,7 +354,19 @@ export const ShortcutPoolSourceSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const SheetRollActionInputSchema = z.object({
+  sourceEntryId: z.string().min(1).max(120),
+  actionId: z.string().min(1).max(120),
+  difficulty: z.number().int().min(2).max(10).optional(),
+  range: z.enum(['point_blank', 'medium', 'long']).optional(),
+  fireMode: z.enum(['single', 'three_round_burst', 'full_auto', 'spray']).optional(),
+  attackSuccesses: z.number().int().min(1).max(60).optional(),
+  damageType: z.enum(['bashing', 'lethal', 'aggravated', 'silver']).optional(),
+  armorApplies: z.boolean().optional(),
+});
+
 export const SheetShortcutSchema = z.object({
+  characterRoll: SheetRollActionInputSchema.optional(),
   ruleContext: RuleContextSchema.optional(),
   id: z.string().min(1).max(120),
   name: z.string().min(1).max(120),
@@ -442,6 +454,7 @@ export const ClientCommandSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('ST_ROLL_TABLE_POOL'),
+    characterRoll: z.object({ participantKey: z.string().min(1).max(200), action: SheetRollActionInputSchema }).optional(),
     count: z.number().int().min(1).max(30),
     difficulty: z.number().int().min(2).max(10),
     rollClientId: z.string().min(1).max(80),

@@ -1,6 +1,7 @@
-import { computeUserSheetStats, type W20UserCharacterSheet } from '@w20-vtt/core';
+import { buildSheetRollShortcut, computeUserSheetStats, listSheetRollActions, resolveSheetShortcut, type W20UserCharacterSheet } from '@w20-vtt/core';
 import type {
   RollHistoryEntry,
+  StorytellerCharacterCheck,
   StorytellerInitiativeEntry,
   StorytellerSeatView,
   StorytellerSheetStats,
@@ -59,6 +60,21 @@ function projectSheet(sheet: W20UserCharacterSheet): StorytellerSheetStats {
   };
 }
 
+function privateChecks(sheet: W20UserCharacterSheet): StorytellerCharacterCheck[] {
+  return listSheetRollActions(sheet).flatMap((entry) => entry.actions.flatMap((action) => {
+    if (action.roller !== 'storyteller' || action.kind !== 'pool') return [];
+    const input = { sourceEntryId: entry.sourceEntryId, actionId: action.id };
+    const shortcut = buildSheetRollShortcut(sheet, { ...input, difficulty: 6 }, 'storyteller');
+    if (!shortcut) return [];
+    const preview = resolveSheetShortcut(sheet, shortcut);
+    return [{
+      ...input, label: entry.name + ' · ' + action.label, pool: preview.effectivePool,
+      formula: preview.formulaSummary, source: action.source, difficulty: action.roll?.difficulty,
+      difficultyNote: action.roll?.difficultyNote,
+    }];
+  }));
+}
+
 export function projectStorytellerSeats(
   state: PersistedRoomState,
   connectedDiscordIds: ReadonlySet<string>,
@@ -69,7 +85,9 @@ export function projectStorytellerSeats(
     .map(([participantKey]) => {
       const sheetId = rules?.seatBindings[participantKey];
       const sheet = sheetId ? rules?.sheets[sheetId]?.sheet : undefined;
-      return { participantKey, sheet: sheet ? projectSheet(sheet) : null };
+      const checks = sheet ? privateChecks(sheet) : [];
+      return { participantKey, sheet: sheet ? projectSheet(sheet) : null,
+        ...(checks.length && { privateChecks: checks }) };
     });
 }
 

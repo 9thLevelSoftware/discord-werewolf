@@ -185,6 +185,7 @@ export const DesktopDiceTableHud: React.FC<DiceTableHudProps> = ({
   onAddSeatAndOpenRoster,
   onOpenRoster,
   onOpenSheet,
+  onOpenCharacterRolls,
   onSetActiveSheetForm,
   onSetRollSourceMode,
   onSetPool,
@@ -396,6 +397,10 @@ export const DesktopDiceTableHud: React.FC<DiceTableHudProps> = ({
                 Sheet
               </button>
             )}
+            {activeSheet && <button type="button" onClick={onOpenCharacterRolls}
+              className="shrink-0 rounded-full border border-stone-700 bg-obsidian-950 px-2.5 py-0.5 text-xs font-bold text-amber-100 hover:border-amber-400/75">
+              Character Rolls
+            </button>}
           </div>
         </div>
 

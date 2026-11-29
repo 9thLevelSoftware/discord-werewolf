@@ -97,7 +97,10 @@ export function preserveRuleTransactions(
           activeRuleEffects: existing.activeRuleEffects,
         }
       : {}),
-    fetishes: mergeSources(existing.fetishes, incoming.fetishes),
+    fetishes: mergeSources(existing.fetishes, incoming.fetishes).map((item) =>
+      stale && existing.fetishes.some((stored) => stored.id === item.id && stored.isAttuned === true)
+        ? { ...item, isAttuned: true }
+        : item),
     equipment: existing.equipment || incoming.equipment ? mergeSources(existing.equipment ?? [], incoming.equipment ?? []) : undefined,
     combatWeapons: mergeSources(existing.combatWeapons, incoming.combatWeapons),
     // Editors preserve the server's debit log, including transactions they have not seen yet.

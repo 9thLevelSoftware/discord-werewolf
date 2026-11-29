@@ -134,7 +134,8 @@ export function applyRuleSheetMutation(
       total: sheet.experience.total + (mutation.experienceDelta ?? 0),
       mystical: (sheet.experience.mystical ?? 0) + (mutation.mysticalExperienceDelta ?? 0),
     },
-    fetishes: sheet.fetishes.filter((item) => !mutation.consumedSourceIds.includes(item.id)),
+    fetishes: sheet.fetishes.filter((item) => !mutation.consumedSourceIds.includes(item.id))
+      .map((item) => item.id === mutation.attunedSourceId ? { ...item, isAttuned: true } : item),
     equipment: sheet.equipment?.filter((item) => !mutation.consumedSourceIds.includes(item.id)),
     combatWeapons: sheet.combatWeapons.filter(
       (item) => !mutation.consumedSourceIds.includes(item.id)

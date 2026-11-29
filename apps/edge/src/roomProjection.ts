@@ -59,6 +59,7 @@ export interface RuleRollRecord {
 }
 
 export interface PendingRuleActivation {
+  attuning?: boolean;
   operationId: string;
   casterDiscordId: string;
   actorId: string;
@@ -103,6 +104,7 @@ export interface PersistedRuleState {
 }
 
 export interface RuleSheetMutation {
+  attunedSourceId?: string;
   grantWithdrawals?: Array<{
     effectId: string;
     resourceDelta: {rage: number; gnosis: number; willpower: number};
