@@ -1,0 +1,118 @@
+# GitLab CI for discord-werewolf (w20-discord-vtt).
+# Translated from .github/workflows/ci.yml; see CI_MIGRATION.md.
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A branch with an open MR is covered by the MR pipeline: skip the duplicate.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    # Like GitHub: never cancel in-progress pipelines on the default branch.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      auto_cancel:
+        on_new_commit: none
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+
+stages:
+  - verify
+  - security
+
+variables:
+  NODE_IMAGE: node:24.22.3-bookworm-slim
+  PNPM_VERSION: 9.15.9
+
+default:
+  interruptible: true
+  retry:
+    max: 1
+    when: [runner_system_failure]
+
+.pnpm:
+  image: $NODE_IMAGE
+  variables:
+    PNPM_STORE_DIR: $CI_PROJECT_DIR/.pnpm-store
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  before_script:
+    - corepack enable
+    - corepack prepare pnpm@$PNPM_VERSION --activate
+    - pnpm --version
+    - pnpm config set store-dir "$PNPM_STORE_DIR"
+  cache:
+    key:
+      files: [pnpm-lock.yaml]
+      prefix: pnpm-store
+    paths: [.pnpm-store]
+    policy: pull-push
+
+# Mirrors the GitHub "verify" job: install, typecheck, unit tests, build.
+# Tests need packages/core and packages/protocol dist output (built by the
+# typecheck script), so these stay in one job, in the same order as on GitHub.
+verify:
+  extends: .pnpm
+  stage: verify
+  timeout: 20m
+  variables:
+    # Same defaults as GitHub's `vars.X || 'default'`; a GitLab CI/CD variable
+    # of the same name overrides these. Public client values, not secrets.
+    VITE_DISCORD_CLIENT_ID: "1573451265709711552"
+    VITE_SUPABASE_URL: "https://cwmmaqlcqfrbawhmzrfb.supabase.co"
+    VITE_SUPABASE_HOST: "cwmmaqlcqfrbawhmzrfb.supabase.co"
+    VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable__6wVzKZrsLmypOPgGw87Hw_NYD0Jj0y" # gitleaks:allow (public publishable key, also in wrangler.jsonc)
+  script:
+    - pnpm install --frozen-lockfile
+    - pnpm typecheck
+    - pnpm -r --workspace-concurrency=1 run test --reporter=default --reporter=junit --outputFile.junit=junit.xml
+    - pnpm build
+    # Bundle the Worker without uploading (no Cloudflare credentials needed).
+    - pnpm --filter @w20-vtt/edge exec wrangler deploy --dry-run --outdir "$CI_PROJECT_DIR/worker-dist"
+  artifacts:
+    when: always
+    expire_in: 1 week
+    reports:
+      junit:
+        - apps/*/junit.xml
+        - packages/*/junit.xml
+    paths:
+      - apps/client/dist/
+      - worker-dist/
+
+dependency-audit:
+  extends: .pnpm
+  stage: security
+  needs: []
+  timeout: 10m
+  cache: []
+  # Non-blocking: main's lockfile already carries high/critical advisories
+  # (tinypool via vitest; zod, a direct dependency of packages/protocol; see
+  # CI_MIGRATION.md). Make this blocking once fixed.
+  allow_failure: true
+  script:
+    - pnpm audit --audit-level=high
+
+gitleaks:
+  stage: security
+  needs: []
+  timeout: 10m
+  image:
+    name: zricethezav/gitleaks:v8.30.1
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - |
+      ZERO=0000000000000000000000000000000000000000
+      if [ -n "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]; then
+        RANGE="$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA"
+      elif [ -n "$CI_COMMIT_BEFORE_SHA" ] && [ "$CI_COMMIT_BEFORE_SHA" != "$ZERO" ] && git cat-file -e "$CI_COMMIT_BEFORE_SHA^{commit}" 2>/dev/null; then
+        RANGE="$CI_COMMIT_BEFORE_SHA..$CI_COMMIT_SHA"
+      elif [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ] && git fetch --quiet origin "$CI_DEFAULT_BRANCH" && git merge-base FETCH_HEAD "$CI_COMMIT_SHA" >/dev/null; then
+        RANGE="$(git merge-base FETCH_HEAD "$CI_COMMIT_SHA")..$CI_COMMIT_SHA"
+      else
+        RANGE="$CI_COMMIT_SHA~1..$CI_COMMIT_SHA"
+      fi
+      echo "Scanning commit range $RANGE"
+      gitleaks git --redact --verbose --no-banner --exit-code 1 --log-opts="$RANGE" .
